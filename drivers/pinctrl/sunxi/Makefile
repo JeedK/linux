@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0
 # Core
+ccflags-y := -g -Og
+
 obj-y					+= pinctrl-sunxi.o
-obj-y					+= pinctrl-sunxi-dt.o
+obj-y					+= pinctrl-sun50iw9.o pinctrl-sun50iw9-r-2.o
 
 # SoC Drivers
 obj-$(CONFIG_PINCTRL_SUNIV_F1C100S)	+= pinctrl-suniv-f1c100s.o
