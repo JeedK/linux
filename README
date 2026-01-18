@@ -1,18 +1,191 @@
-Linux kernel
-============
 
-There are several guides for kernel developers and users. These guides can
-be rendered in a number of formats, like HTML and PDF. Please read
-Documentation/admin-guide/README.rst first.
+# CCF Topology
+[[CCF.excalidraw]]
+[通用时钟框架 — Linux 内核文档](https://docs.linuxkernel.org.cn/driver-api/clk.html)
+[Linux Clock Framework](https://schspa.github.io/2020/09/23/clock-framework.html)
 
-In order to build the documentation, use ``make htmldocs`` or
-``make pdfdocs``.  The formatted documentation can also be read online at:
+## 功能定位
+通用时钟框架是控制当今各种设备上可用时钟节点的接口。这可能以时钟门控、速率调整、多路复用或其他操作的形式出现。
+现代`CPU`有很多时钟信号，覆盖从`CPU cores`到`Peripheral interfaces`。每个时钟都可以动态开关或调频以实现电源管理和性能优化。
+`CCF`框架通过一个统一的`API`实现硬件时钟抽象管理，从而维护了真实时钟`topology`的镜像`hierarchical tree structure`。
+### `Provider`
+以下设备或子组件都应该作为一个独立个体注册到框架中：`deviders/multipliers/gates/multiplexers`
+每个设备或组件应该提供哪些`ops`看[通用时钟框架 — Linux 内核文档](https://docs.linuxkernel.org.cn/driver-api/clk.html)
 
-    https://www.kernel.org/doc/html/latest/
+### `Consumer`
+通过`CCF`提供的`Consumer API`进行使用。
 
-There are various text files in the Documentation/ subdirectory,
-several of them using the reStructuredText markup notation.
+## 代码分析
+### `Important struct`
+### `Initialization`
 
-Please read the Documentation/process/changes.rst file, as it contains the
-requirements for building and running the kernel, and information about
-the problems which may result by upgrading your kernel.
+### `consumer API of CCF`
+### `provider API of CCF`
+### `Device Tree Format`
+
+
+
+# CCF 框架重要结构体和函数介绍
+## CCF 时钟注册和初始化
+时钟驱动以`clk_hw`作为参数调用`clk_register()`，`clk_hw`包含具体硬件操作。`clk_register()`会分配一个`clk_core`实例，用来在内部表示一个时钟节点。`clk_core::ops`最终表示框架和硬件的连接点。
+`clk_register()`通过`clk_core_populate_parent_map()`实现`parent-child`管理、并最终调用`__clk_core_init()`。后者将时钟添加到`global hash table`并链接进时钟树、使能`rate propagation`和依赖追踪。结果就是形成了`a hierarchical clock tree`，可以通过这个`tree`知道每个时钟节点的`parent`、`children`、和可执行的硬件操作。
+
+## CCF 时钟打开流程
+`CCF`有`enable/disable & prepare/unprepare`分别用来控制开关和随眠状态。时钟状态通过引用计数标志。`enable_count`和`prepare_count`确保时钟在仍有`consumer`时，保持激活。`protect_count`用来实现排斥性操作。
+时钟驱动需要上述驱动以及`recalc_rate() set_parent()`等回调函数。
+
+## CCF 时钟管理
+频率管理系统主要围绕结构体`clk_rate_request`结构体实现。硬件驱动实现如下三个关键回调函数：`recalc_rate()`决定当前频率、`round_rate()`查找最相近的支持频率、`set_rate()`应用改变。
+```c
+/**
+ * struct clk_rate_request - Structure encoding the clk constraints that
+ * a clock user might require.
+ *
+ * Should be initialized by calling clk_hw_init_rate_request().
+ *
+ * @core:       Pointer to the struct clk_core affected by this request
+ * @rate:       Requested clock rate. This field will be adjusted by
+ *          clock drivers according to hardware capabilities.
+ * @min_rate:       Minimum rate imposed by clk users.
+ * @max_rate:       Maximum rate imposed by clk users.
+ * @best_parent_rate:   The best parent rate a parent can provide to fulfill the
+ *          requested constraints.
+ * @best_parent_hw: The most appropriate parent clock that fulfills the
+ *          requested constraints.
+ *
+ */
+
+struct clk_rate_request {
+    struct clk_core *core;
+    unsigned long rate;
+    unsigned long min_rate;
+    unsigned long max_rate;
+    unsigned long best_parent_rate;
+    struct clk_hw *best_parent_hw;
+};
+```
+
+## CCF 时钟驱动流程
+`clk_register/of_clk_add_provider/clkdev_create`
+
+## CCF Consumer-Facing API
+`CCF`实现`a three-layer architecture`。
+`struct clk_hw`最底层，通过域`clk_ops`回调实现硬件操作。
+`struct clk_core`中间层，管理时钟树，父子关系，引用计数。
+`struct clk`最上层，跟踪设备信息，频率限制。
+
+`struct clk_bulk_data`方便驱动管理多个时钟。
+
+# 设备树视角
+```c
+clock {
+	compatible = "fixed-clock";
+	#clock-cells = <0>;
+	clock-frequency = <1000000000>;
+	clock-accuracy = <100>;
+};
+```
+固定时钟直接输出固定频率。
+
+```c
+clock {
+  compatible = "fixed-factor-clock"; // required
+  clocks = <&parentclk>; // required
+  #clock-cells = <0>; // required
+  clock-div = <2>; // required
+  clock-mult = <1>; // required
+};
+```
+固定分频器，频率源`&parentclk`，输出一个时钟`#clock-cells = <0>`，如果是其他复杂时钟提供者如`PLLs or multiplexers`的`#clock-cells`是非零值。
+```c
+wm8960: codec@1a {
+    compatible = "wlf,wm8960";
+    reg = <0x1a>;
+    
+    clocks = <&audio_blk_ctrl IMX8MP_CLK_AUDIOMIX_SAI3_MCLK1>;
+    clock-names = "mclk";
+    
+    wlf,shared-lrclk;
+  };
+```
+
+设备初始化时，`platform bus framework`调用`of_clk_set_defaults()`处理初始化配置。
+```c
+of_clk_set_defaults(struct device_node *node, bool clk_supplier)
+	-> static int __set_clk_parents(struct device_node *node, bool clk_supplier)
+		-> of_count_phandle_with_args(node, "assigned-clock-parents", "#clock-cells") // 查询设备节点属性"assigned-clock-parents"，并按照"#clock-cells"单位算出有几对值
+		-> of_parse_phandle_with_args(node, "assigned-clock-parents",
+					"#clock-cells",	index, &clkspec) // 遍历每个"assigned-clock-parents"值，默认supplier不应该是自己
+		-> clk = of_clk_get_from_provider(&clkspec) //找到clk supplier对应的struct clk
+		-> of_parse_phandle_with_args(node, "assigned-clocks",
+					"#clock-cells", index, &clkspec)
+		-> clk = of_clk_get_from_provider(&clkspec) //assigned-clocks指向真正给当前节点设备提供时钟的mux
+		-> clk_set_parent(clk, pclk) // assigned-clocks设置parent: assigned-parent-clocks
+	-> static int __set_clk_rates(struct device_node *node, bool clk_supplier) // 设置频率
+		-> of_property_for_each_u32(node, "assigned-clock-rates", prop, cur, rate)
+			-> of_parse_phandle_with_args(node, "assigned-clocks",
+					"#clock-cells",	index, &clkspec)
+			-> clk = of_clk_get_from_provider(&clkspec)
+			-> clk_set_rate(clk, rate)
+				-> clk_core_set_rate_nolock(clk->core, rate)
+```
+`"assigned-clock-parents"`和`"assigned-clocks"`是由框架负责配置的启动早期时钟。
+
+`"clocks"`和`"clock-names"`是时钟声明，是告知框架这些时钟可能需要，具体使用需要有设备驱动自己负责。
+```c
+		disp: disp@1000000 {
+			compatible = "allwinner,sunxi-disp";
+			reg = <0x0 0x01000000 0x0 0x01400000>, /*de*/
+			      <0x0 0x06510000 0x0 0x200>, /* display_if_top */
+			      <0x0 0x06511000 0x0 0x1000>, /* tcon_lcd0 */
+			      <0x0 0x06512000 0x0 0x1000>, /* tcon_lcd1 */
+			      <0x0 0x06515000 0x0 0x1000>, /* tcon_tv0 */
+			      <0x0 0x06516000 0x0 0x1000>; /* tcon_tv1 */
+			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>, /* DE */
+				     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>, /* tcon_lcd0 */
+				     <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>, /* tcon_lcd1 */
+				     <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>, /* tcon_tv0 */
+				     <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>; /* tcon_tv1 */
+			clocks = <&ccu CLK_DE>,
+				 <&ccu CLK_DE>,
+				 <&ccu CLK_BUS_DE>,
+				 <&ccu CLK_BUS_DE>,
+				 <&ccu CLK_TCON_LCD0>,
+				 <&ccu CLK_TCON_LCD1>,
+				 <&ccu CLK_TCON_TV0>,
+				 <&ccu CLK_TCON_TV1>,
+			clock-names = 	"clk_de0",
+					"clk_de1",
+					"clk_bus_de0",
+					"clk_bus_de1",
+					"clk_tcon0", /* tcon lcd */
+					"clk_tcon1",
+					"clk_tcon2", /* tcon tv */
+					"clk_tcon3",
+			assigned-clocks = <&ccu CLK_TCON_TV0>;
+			assigned-clock-parents = <&ccu CLK_PLL_VIDEO2>;
+			assigned-clock-rates = <0>;
+			iommus = <&mmu_aw 0 0>;
+
+			boot_disp = <0>;
+			fb_base = <0>;
+		};
+```
+
+`"clocks"`和`"clock-names"`由以下流程处理：
+```c
+xxx_probe()
+	-> devm_clk_get(struct device *dev, const char *id) // id就是"clock-names"
+		-> hw = of_clk_get_hw(dev->of_node, 0, con_id) // 拿到id对应时钟的struct clk_hw
+		-> clk_hw_create_clk(dev, hw, dev_name(dev), con_id) // 创建新的struct clk
+			-> struct clk *clk = alloc_clk(core, dev_id, con_id)
+			-> clk_core_link_consumer(core, clk) // struct clk是struct clk_core的consumer，链接进clk_core::clks hlist表中
+		-> __clk_get_sys(dev, dev_id, con_id) // 如果找不到id对应的struct clk_hw，则找全局时钟
+```
+从上可见，`struct clk_core`和`struct clk_hw`是对`clk device`而言唯一；`struct clk`则对应每一个`clk consumer device node`的`clocks`。
+
+
+# CCU 介绍
+
+`Clock Control Unit`是一个硬件抽象？应该是许多时钟硬件模块的总和。整体抽象提供时钟生成和分发。
+可配置：`deviders/multipliers/gates/multiplexers`
